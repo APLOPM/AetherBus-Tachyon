@@ -1,38 +1,87 @@
-name: Go CI
+name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
     branches: [ main ]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 jobs:
-  offline-sanity:
+  go-offline-sanity:
+    name: Go / offline sanity
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Set up Go
-        uses: actions/setup-go@v6.3.0
+        uses: actions/setup-go@v6
         with:
-          go-version: '1.22'
+          go-version-file: go.mod
+          cache: true
 
       - name: Run offline-safe checks
         run: bash scripts/go_mod_recovery.sh check
 
-  full-recovery:
+  go-full-recovery:
+    name: Go / full recovery
     runs-on: ubuntu-latest
-    needs: offline-sanity
+    needs: go-offline-sanity
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install ZeroMQ
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libzmq3-dev
+
+      - name: Run full online recovery
+        run: bash scripts/go_mod_recovery.sh recover
+
+  pr-healing-drift:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Set up Go
         uses: actions/setup-go@v6.3.0
         with:
           go-version: '1.22'
+      - name: Rehearse policy/ruleset healing (non-writing)
+        run: bash scripts/go_mod_recovery.sh --simulate-policy --policy-ruleset pr-healing --drift-export-dir artifacts/pr-healing recover
+      - name: Upload PR healing drift bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-healing-drift
+          path: artifacts/pr-healing/
 
+  nightly-healing-drift:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v6.3.0
+        with:
+          go-version: '1.22'
       - name: Install ZeroMQ
         run: sudo apt-get update && sudo apt-get install -y libzmq3-dev
-
-      - name: Run full online recovery
-        run: bash scripts/go_mod_recovery.sh recover
+      - name: Run nightly healing with drift export
+        run: bash scripts/go_mod_recovery.sh --policy-ruleset nightly-healing --drift-export-dir artifacts/nightly-healing --auto-rollback --auto-rollback-cmd "git checkout -- go.mod go.sum" recover
+      - name: Upload nightly healing drift bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-healing-drift
+          path: artifacts/nightly-healing/
